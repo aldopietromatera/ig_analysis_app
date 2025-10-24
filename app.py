@@ -40,22 +40,22 @@ if not connections:
         1. Open the Instagram app.
         2. Go to your profile.
         3. Tap the three lines in the top right corner.
-        4. Tap "Your Activity".
-        5. At the very bottom, tap "Download Your Information".
-        6. Tap "Download or Transfer Your Information".
-        7. ⚠️ Select "Some of Your Information" (not all your data...).
-        8. Scroll down to the "Contacts" section and select "Followers and People/Pages You Follow".
-        9. Tap "Next".
-        10. Select "Download on Your Phone".
+        4. Tap "Accounts Centre".
+        5. Tap "Your information and permissions".
+        6. Tap "Export your information".
+        7. Tap "Create export".
+        8. Tap "Export to device".
+        9. Select "Customise information"
+        10. Scroll down to the "Connections" section and select ONLY "Followers and following".
         11. Choose the desired date range.
         12. ⚠️ Select the JSON format (important!).
-        13. Tap "Create File".
+        13. Tap "Start Export".
         14. Wait for the email and download the ZIP file from Instagram ⏳.
         15. Upload the ZIP file here, and Voilà! 🎉
 
-        Note: The email may take some time (hours...) to arrive, depending on the size of your data. 🕒
+        Note: The email may take some time to arrive, depending on the size of your data. 🕒
         """,
-        icon="ℹ️"
+        icon="ℹ️",
     )
 
     st.warning(
@@ -83,18 +83,19 @@ if connections:
 
     # Read followers file
     df_followers = pd.read_json(followers_path)
+    # Extract 'value' safely
     df_followers["username"] = df_followers["string_list_data"].apply(
-        lambda x: x[0]["value"] if isinstance(x, list) and len(x) > 0 else None
+        lambda x: (
+            x[0].get("value")
+            if isinstance(x, list) and len(x) > 0 and "value" in x[0]
+            else None
+        )
     )
 
     # Read following file
     df_following = pd.read_json(following_path)
     df_following["username"] = df_following["relationships_following"].apply(
-        lambda x: (
-            x["string_list_data"][0]["value"].strip("")
-            if isinstance(x, dict) and "string_list_data" in x
-            else None
-        )
+        lambda x: (x.get("title") if isinstance(x, dict) and "title" in x else None)
     )
 
     # Get sets of followers and following
@@ -153,13 +154,6 @@ if connections:
                 st.info("No new users detected! :smile:")
             else:
                 st.dataframe(df_not_following_back_diff)
-
-            # st.download_button(
-            #     "Download the difference list",
-            #     df_not_following_back_diff.to_csv(index=False).encode("utf-8"),
-            #     timestamp + "_not_following_back_diff.csv",
-            #     "text/csv",
-            # )
 
     # Delete the files folder
     shutil.rmtree("files")
