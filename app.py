@@ -1,8 +1,47 @@
-import os
-import streamlit as st
-import pandas as pd
-import shutil
+import json
+import re
 import zipfile
+
+import pandas as pd
+import streamlit as st
+
+# Paths inside the Instagram export. Big accounts get several followers_N.json files.
+FOLLOWERS_RE = re.compile(r"(?:^|/)followers_and_following/followers_\d+\.json$")
+FOLLOWING_RE = re.compile(r"(?:^|/)followers_and_following/following\.json$")
+# If the oldest follower is this much newer than the oldest followed account,
+# the export most likely does not cover "All time".
+TRUNCATION_THRESHOLD_SECONDS = 90 * 24 * 3600
+
+
+def load_export(zip_file):
+    """Read followers and following straight from the ZIP, without writing to disk.
+
+    Returns two lists of (username, timestamp). Raises ValueError if the expected
+    files are missing, and zipfile.BadZipFile / JSON errors for corrupt input.
+    """
+    with zipfile.ZipFile(zip_file, "r") as zip_ref:
+        names = zip_ref.namelist()
+        followers_files = [n for n in names if FOLLOWERS_RE.search(n)]
+        following_files = [n for n in names if FOLLOWING_RE.search(n)]
+        if not followers_files or not following_files:
+            raise ValueError("followers/following files not found in the ZIP")
+
+        followers = []
+        for name in followers_files:
+            for item in json.loads(zip_ref.read(name)):
+                entries = item.get("string_list_data") or []
+                if entries and entries[0].get("value"):
+                    followers.append((entries[0]["value"], entries[0].get("timestamp")))
+
+        following = []
+        data = json.loads(zip_ref.read(following_files[0]))
+        for item in data.get("relationships_following", []):
+            if item.get("title"):
+                entries = item.get("string_list_data") or [{}]
+                following.append((item["title"], entries[0].get("timestamp")))
+
+    return followers, following
+
 
 st.set_page_config(page_title="Instagram Analysis", page_icon="📊")
 st.title("Who’s Not Following You Back on Instagram? 😎")
@@ -47,7 +86,7 @@ if not connections:
         8. Tap "Export to device".
         9. Select "Customise information"
         10. Scroll down to the "Connections" section and select ONLY "Followers and following".
-        11. Choose the desired date range.
+        11. ⚠️ Set the date range to "All time" (important! Otherwise older followers are missing and the result will be wrong).
         12. ⚠️ Select the JSON format (important!).
         13. Tap "Start Export".
         14. Wait for the email and download the ZIP file from Instagram ⏳.
@@ -69,38 +108,34 @@ if not connections:
     )
 
 if connections:
-    with zipfile.ZipFile(connections, "r") as zip_ref:
-        zip_ref.extractall("files")  # Extract all the contents into the 'files' folder
-
-    # Check if the 'followers.json' and 'following.json' files exist
-    followers_path = "files/connections/followers_and_following/followers_1.json"
-    following_path = "files/connections/followers_and_following/following.json"
-    if not os.path.exists(followers_path) or not os.path.exists(following_path):
+    # Read followers and following directly from the ZIP (nothing is written to disk)
+    try:
+        followers, following = load_export(connections)
+    except (ValueError, zipfile.BadZipFile, KeyError, AttributeError, TypeError):
         st.error("Please make sure the ZIP file you uploaded is correct.")
         st.stop()
-    else:
-        st.success("ZIP file uploaded successfully.")
+    st.success("ZIP file uploaded successfully.")
 
-    # Read followers file
-    df_followers = pd.read_json(followers_path)
-    # Extract 'value' safely
-    df_followers["username"] = df_followers["string_list_data"].apply(
-        lambda x: (
-            x[0].get("value")
-            if isinstance(x, list) and len(x) > 0 and "value" in x[0]
-            else None
-        )
-    )
-
-    # Read following file
-    df_following = pd.read_json(following_path)
-    df_following["username"] = df_following["relationships_following"].apply(
-        lambda x: (x.get("title") if isinstance(x, dict) and "title" in x else None)
-    )
+    # Warn if the export looks truncated (date range other than "All time")
+    follower_times = [t for _, t in followers if t]
+    following_times = [t for _, t in following if t]
+    if follower_times and following_times:
+        oldest_follower = min(follower_times)
+        oldest_following = min(following_times)
+        if oldest_follower - oldest_following > TRUNCATION_THRESHOLD_SECONDS:
+            st.warning(
+                f"Your oldest follower in this file dates back to "
+                f"{pd.to_datetime(oldest_follower, unit='s'):%d/%m/%Y}, but the oldest "
+                f"account you follow dates back to "
+                f"{pd.to_datetime(oldest_following, unit='s'):%d/%m/%Y}. "
+                'The export probably does not cover "All time", so many users listed '
+                "below may actually follow you. Export your data again with the date "
+                'range set to "All time".'
+            )
 
     # Get sets of followers and following
-    following_set = set(df_following["username"].dropna())
-    followers_set = set(df_followers["username"].dropna())
+    following_set = {username for username, _ in following}
+    followers_set = {username for username, _ in followers}
 
     # Users who don't follow back
     do_not_follow_back = following_set - followers_set
@@ -154,9 +189,6 @@ if connections:
                 st.info("No new users detected! :smile:")
             else:
                 st.dataframe(df_not_following_back_diff)
-
-    # Delete the files folder
-    shutil.rmtree("files")
 
     # Clear cache
     st.cache_data.clear()
